@@ -287,7 +287,7 @@ export function createEventsRouter({
     await pipeline(thumbnailBucket.openDownloadStream(fileId), res);
   });
 
-  router.get("/:eventId", async (req, res) => {
+  router.get("/:eventId", authenticate, async (req, res) => {
     const eventId = getObjectId(req.params.eventId);
     if (!eventId) {
       return res.status(404).json({ error: "Event not found." });
@@ -300,7 +300,13 @@ export function createEventsRouter({
     if (!event) {
       return res.status(404).json({ error: "Event not found." });
     }
-    return res.json({ event: serializeEvent(event) });
+    return res.json({
+      event: {
+        ...serializeEvent(event),
+        isCreator: event.createdByUserId === req.user.id,
+        isJoined: (event.joinedUserIds ?? []).includes(req.user.id),
+      },
+    });
   });
 
   router.patch("/:eventId", verifyOrigin, authenticate, async (req, res) => {
@@ -383,6 +389,59 @@ export function createEventsRouter({
       return res.json({
         success: true,
         isJoined: false,
+        participantCount: updatedEvent.joinedUserIds?.length ?? 0,
+      });
+    },
+  );
+
+  router.post(
+    "/:eventId/join",
+    verifyOrigin,
+    authenticate,
+    async (req, res) => {
+      const eventId = getObjectId(req.params.eventId);
+      if (!eventId) {
+        return res.status(404).json({ error: "Event not found." });
+      }
+
+      const now = new Date();
+      const event = await eventsCollection.findOne({
+        _id: eventId,
+        eventDate: { $gt: now },
+      });
+      if (!event) {
+        return res.status(404).json({ error: "Event not found." });
+      }
+      if (event.createdByUserId === req.user.id) {
+        return res.status(409).json({
+          error: "You created this event and are already its host.",
+        });
+      }
+
+      await eventsCollection.updateOne(
+        {
+          _id: eventId,
+          eventDate: { $gt: now },
+          joinedUserIds: { $ne: req.user.id },
+        },
+        { $addToSet: { joinedUserIds: req.user.id } },
+      );
+      const updatedEvent = await eventsCollection.findOne(
+        { _id: eventId },
+        { projection: { eventDate: 1, joinedUserIds: 1 } },
+      );
+      if (!updatedEvent) {
+        return res.status(404).json({ error: "Event not found." });
+      }
+      if (updatedEvent.eventDate <= now) {
+        return res
+          .status(409)
+          .json({ error: "This event has already passed." });
+      }
+
+      return res.json({
+        success: true,
+        isJoined: true,
         participantCount: updatedEvent.joinedUserIds?.length ?? 0,
       });
     },
